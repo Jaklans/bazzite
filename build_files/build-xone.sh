@@ -31,9 +31,14 @@ mkdir /check && rpm2cpio ~/rpmbuild/RPMS/x86_64/kmod-xone-*.rpm \
     | (cd /check && cpio -idm --quiet)
 MOD=$(find /check -name 'xone_dongle.ko*' | head -n1)
 [ -n "$MOD" ] || { echo "xone_dongle module missing from built RPM" >&2; exit 1; }
-modinfo -F vermagic "$MOD" | grep -q "^${KVER} " \
-    || { echo "vermagic mismatch: $(modinfo -F vermagic "$MOD") vs ${KVER}" >&2; exit 1; }
-(xz -dc "$MOD" 2>/dev/null || cat "$MOD") | strings | grep -qF "scheduled async radio resume" \
+VERMAGIC=$(modinfo -F vermagic "$MOD")
+[[ "$VERMAGIC" == "${KVER} "* ]] \
+    || { echo "vermagic mismatch: ${VERMAGIC} vs ${KVER}" >&2; exit 1; }
+case "$MOD" in
+    *.xz) xz -dc "$MOD" > /check/xone_dongle.ko ;;
+    *)    cp "$MOD" /check/xone_dongle.ko ;;
+esac
+grep -aqF "scheduled async radio resume" /check/xone_dongle.ko \
     || { echo "patch not applied" >&2; exit 1; }
 
 cp ~/rpmbuild/RPMS/x86_64/kmod-xone-*.rpm /out/
