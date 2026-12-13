@@ -18,8 +18,8 @@ FROM ${BASE_IMAGE} AS info
 RUN mkdir /info \
     && rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' NetworkManager > /info/nm-nvr \
     && rpm -q --qf '%{VENDOR}' NetworkManager > /info/nm-vendor \
-    && rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' glib2 > /info/glib2-nvr \
-    && (rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' ppp > /info/ppp-nvr || true) \
+    && rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' glib2.x86_64 | head -n1 > /info/glib2-nvr \
+    && (rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' ppp.x86_64 | head -n1 > /info/ppp-nvr || true) \
     && rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core > /info/kernel-version
 
 FROM registry.fedoraproject.org/fedora:${FEDORA} AS nm

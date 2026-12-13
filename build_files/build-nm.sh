@@ -23,7 +23,7 @@ dnf -y -q builddep NetworkManager.spec
 pin_from_koji() {
     local pkg=$1 nvr=$2 cur f name
     [ -n "$nvr" ] || return 0
-    cur=$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' "$pkg" 2>/dev/null || true)
+    cur=$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' "${pkg}.x86_64" 2>/dev/null | head -n1 || true)
     [ "$cur" = "$nvr" ] && return 0
     mkdir -p "/tmp/pin-$pkg"
     (cd "/tmp/pin-$pkg" && koji download-build --arch=x86_64 "$nvr")
