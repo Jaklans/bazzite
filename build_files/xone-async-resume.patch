@@ -1,0 +1,209 @@
+--- a/transport/dongle.c
++++ b/transport/dongle.c
+@@ -13,6 +13,7 @@
+ #include <linux/firmware.h>
+ #include <linux/kernel.h>
+ #include <linux/workqueue.h>
++#include <linux/completion.h>
+ #include <net/cfg80211.h>
+ 
+ #include "mt76.h"
+@@ -105,6 +106,9 @@
+ 
+ 	struct workqueue_struct *event_wq;
+ 	struct work_struct load_fw_work;
++	struct work_struct resume_work;
++	struct completion resume_cancel;
++	bool radio_suspended;
+ 
+ 	enum xone_dongle_fw_state fw_state;
+ 	u16 vendor;
+@@ -1207,6 +1211,7 @@
+ 	init_usb_anchor(&dongle->urbs_in_idle);
+ 	init_usb_anchor(&dongle->urbs_in_busy);
+ 
++	dongle->radio_suspended = false;
+ 	dongle->fw_state = XONE_DONGLE_FW_STATE_PENDING;
+ 	schedule_work(&dongle->load_fw_work);
+ 	return 0;
+@@ -1249,6 +1254,53 @@
+ 	return xone_dongle_toggle_pairing(dongle, false);
+ }
+ 
++static void xone_dongle_cancel_resume(struct xone_dongle *dongle)
++{
++	complete_all(&dongle->resume_cancel);
++	cancel_work_sync(&dongle->resume_work);
++}
++
++static void xone_dongle_resume_work(struct work_struct *work)
++{
++	struct xone_dongle *dongle = container_of(work, struct xone_dongle,
++						  resume_work);
++	struct urb *urb;
++	int err;
++
++	if (wait_for_completion_timeout(&dongle->resume_cancel,
++					msecs_to_jiffies(1500)))
++		return;
++
++	while ((urb = usb_get_from_anchor(&dongle->urbs_in_idle))) {
++		usb_anchor_urb(urb, &dongle->urbs_in_busy);
++
++		err = usb_submit_urb(urb, GFP_KERNEL);
++		if (err) {
++			usb_unanchor_urb(urb);
++			usb_anchor_urb(urb, &dongle->urbs_in_idle);
++			usb_free_urb(urb);
++			dev_err(dongle->mt.dev, "%s: submit urb failed: %d\n",
++				__func__, err);
++			return;
++		}
++
++		usb_free_urb(urb);
++	}
++
++	if (wait_for_completion_timeout(&dongle->resume_cancel,
++					msecs_to_jiffies(1000)))
++		return;
++
++	err = xone_mt76_resume_radio(&dongle->mt);
++	if (err) {
++		dev_err(dongle->mt.dev, "%s: resume radio failed: %d\n",
++			__func__, err);
++		return;
++	}
++
++	dongle->radio_suspended = false;
++}
++
+ static void xone_dongle_destroy(struct xone_dongle *dongle)
+ {
+ 	struct xone_dongle_client *client;
+@@ -1260,6 +1312,7 @@
+ 		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
+ 	}
+ 
++	xone_dongle_cancel_resume(dongle);
+ 	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
+ 	/* cancel fw load before destroying workqueues to avoid use-after-free */
+ 	cancel_work_sync(&dongle->load_fw_work);
+@@ -1315,6 +1368,8 @@
+ 	INIT_DELAYED_WORK(&dongle->pairing_work, xone_dongle_pairing_timeout);
+ 	INIT_DELAYED_WORK(&dongle->pairing_scan_work, xone_dongle_pairing_scan);
+ 	INIT_WORK(&dongle->load_fw_work, xone_dongle_fw_load);
++	INIT_WORK(&dongle->resume_work, xone_dongle_resume_work);
++	init_completion(&dongle->resume_cancel);
+ 	spin_lock_init(&dongle->clients_lock);
+ 	init_waitqueue_head(&dongle->disconnect_wait);
+ 
+@@ -1355,9 +1410,10 @@
+ 	int err;
+ 
+ 	device_remove_groups(&intf->dev, xone_dongle_groups);
++	xone_dongle_cancel_resume(dongle);
+ 
+ 	/* can fail during USB device removal */
+-	err = xone_dongle_power_off_clients(dongle);
++	err = dongle->radio_suspended ? 0 : xone_dongle_power_off_clients(dongle);
+ 	if (err)
+ 		dev_dbg(dongle->mt.dev, "%s: power off failed: %d\n",
+ 			__func__, err);
+@@ -1371,48 +1427,47 @@
+ 	struct xone_dongle *dongle = usb_get_intfdata(intf);
+ 	int err;
+ 
+-	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY){
++	xone_dongle_cancel_resume(dongle);
++
++	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY) {
+ 		pr_debug("%s: Skipping radio suspend", __func__);
+ 		return 0;
+ 	}
+ 
+-	err = xone_dongle_power_off_clients(dongle);
+-	if (err)
+-		dev_err(dongle->mt.dev, "%s: power off failed: %d\n",
+-			__func__, err);
++	if (!dongle->radio_suspended) {
++		err = xone_dongle_power_off_clients(dongle);
++		if (err)
++			dev_err(dongle->mt.dev, "%s: power off failed: %d\n",
++				__func__, err);
++	}
+ 
+ 	usb_kill_anchored_urbs(&dongle->urbs_in_busy);
+ 	usb_kill_anchored_urbs(&dongle->urbs_out_busy);
+ 	cancel_delayed_work_sync(&dongle->pairing_work);
+ 	cancel_delayed_work_sync(&dongle->pairing_scan_work);
+ 
+-	return xone_mt76_suspend_radio(&dongle->mt);
++	if (dongle->radio_suspended)
++		return 0;
++
++	err = xone_mt76_suspend_radio(&dongle->mt);
++	if (!err)
++		dongle->radio_suspended = true;
++	return err;
+ }
+ 
+ static int xone_dongle_resume(struct usb_interface *intf)
+ {
+ 	struct xone_dongle *dongle = usb_get_intfdata(intf);
+-	struct urb *urb;
+-	int err;
+ 
+ 	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY) {
+ 		pr_debug("%s: Skipping radio resume", __func__);
+ 		return 0;
+ 	}
+ 
+-	msleep(1500);
+-
+-	while ((urb = usb_get_from_anchor(&dongle->urbs_in_idle))) {
+-		usb_anchor_urb(urb, &dongle->urbs_in_busy);
+-		usb_free_urb(urb);
+-
+-		err = usb_submit_urb(urb, GFP_KERNEL);
+-		if (err)
+-			return err;
+-	}
+-
+-	msleep(1000);
+-	return xone_mt76_resume_radio(&dongle->mt);
++	reinit_completion(&dongle->resume_cancel);
++	schedule_work(&dongle->resume_work);
++	dev_info(dongle->mt.dev, "scheduled async radio resume\n");
++	return 0;
+ }
+ 
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+@@ -1429,7 +1484,9 @@
+ 	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
+ 		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
+ 
+-	if (system_state == SYSTEM_RESTART)
++	xone_dongle_cancel_resume(dongle);
++
++	if (system_state == SYSTEM_RESTART || dongle->radio_suspended)
+ 		return;
+ 
+ 	err = xone_dongle_power_off_clients(dongle);
+@@ -1449,6 +1506,8 @@
+ 	if (!dongle)
+ 		return 0;
+ 
++	xone_dongle_cancel_resume(dongle);
++
+ 	if (dongle->fw_state != XONE_DONGLE_FW_STATE_READY)
+ 		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
+ 
+@@ -1502,6 +1561,8 @@
+ 	 * This also ensures old GIP adapters are destroyed so the
+ 	 * reconnecting controller gets a fresh input device.
+ 	 */
++	xone_dongle_cancel_resume(dongle);
++
+ 	if (dongle->fw_state < XONE_DONGLE_FW_STATE_ERROR)
+ 		dongle->fw_state = XONE_DONGLE_FW_STATE_STOP_LOADING;
+ 

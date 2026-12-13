@@ -16,6 +16,9 @@ done < <(rpm -qa --qf '%{NAME} %{ARCH} %{SOURCERPM}\n' 'NetworkManager*')
 rpm -Uvh --replacefiles --nosignature "${pkgs[@]}"
 rpm -q NetworkManager | grep -q '\.wowlan1\.'
 
+rpm -Uvh --replacefiles --nosignature /xone/kmod-xone-*.rpm
+rpm -qa 'kmod-xone*' | grep -q '\.asyncresume1\.'
+
 install -Dm644 /ctx/system_files/etc/pki/containers/jaklans.pub /etc/pki/containers/jaklans.pub
 install -Dm644 /ctx/system_files/etc/containers/registries.d/jaklans.yaml /etc/containers/registries.d/jaklans.yaml
 python3 - <<'PY'

@@ -57,12 +57,23 @@ jobs:
           FEDORA: ${{ steps.check.outputs.fedora }}
         run: |
           set -euxo pipefail
+          podman pull "${BASE%:*}@$DIGEST"
+          KERNEL_VERSION=$(podman run --rm --entrypoint rpm "${BASE%:*}@$DIGEST" -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core)
+          if [[ "$KERNEL_VERSION" == *-ogc* ]]; then
+            KERNEL_FLAVOR=ogc
+          else
+            KERNEL_FLAVOR=bazzite
+          fi
+          echo "kernel: $KERNEL_FLAVOR / $KERNEL_VERSION"
           podman build \
             --build-arg "BASE_IMAGE=${BASE%:*}@$DIGEST" \
             --build-arg "FEDORA=$FEDORA" \
+            --build-arg "KERNEL_FLAVOR=$KERNEL_FLAVOR" \
+            --build-arg "KERNEL_VERSION=$KERNEL_VERSION" \
             --tag "$IMAGE:latest" --tag "$IMAGE:$VERSION" \
             --file Containerfile .
           podman run --rm --entrypoint rpm "$IMAGE:latest" -q NetworkManager
+          podman run --rm --entrypoint rpm "$IMAGE:latest" -qa 'kmod-xone*'
 
       # Rewrite as a chunked ostree image with SELinux labels baked in, like stock Bazzite.
       # A plain derived layer gets relabeled on the client from the new image's policy, and
@@ -82,8 +93,8 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA"
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
             --label "org.opencontainers.image.url=https://github.com/$GITHUB_REPOSITORY"
-            --label "org.opencontainers.image.title=bazzite-deck-nvidia (NM wake patch)"
-            --label "org.opencontainers.image.description=Bazzite deck-nvidia with NetworkManager patched to keep WoWLAN wifi up across suspend"
+            --label "org.opencontainers.image.title=bazzite-deck-nvidia (NM wake + async xone resume)"
+            --label "org.opencontainers.image.description=Bazzite deck-nvidia with WoWLAN NetworkManager and async xone dongle resume patches"
             --label "org.opencontainers.image.version=$VERSION"
             --label "ostree.bootable=true"
           )
