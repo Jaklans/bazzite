@@ -13,11 +13,13 @@ COPY system_files /system_files
 
 FROM ghcr.io/ublue-os/akmods:${KERNEL_FLAVOR}-${FEDORA}-${KERNEL_VERSION} AS akmods
 
-# Which NetworkManager and kernel builds the base ships.
+# Which NetworkManager, kernel, and pkg-config-pinned libs the base ships.
 FROM ${BASE_IMAGE} AS info
 RUN mkdir /info \
     && rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' NetworkManager > /info/nm-nvr \
     && rpm -q --qf '%{VENDOR}' NetworkManager > /info/nm-vendor \
+    && rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' glib2 > /info/glib2-nvr \
+    && (rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}' ppp > /info/ppp-nvr || true) \
     && rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core > /info/kernel-version
 
 FROM registry.fedoraproject.org/fedora:${FEDORA} AS nm
